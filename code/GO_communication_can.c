@@ -142,8 +142,61 @@ static struct can_busload_state s_busload[2];
 ** \param     autort   ENABLE / DISABLE automatic retransmission.
 ** \return    0 on success, -1 on error.
 ***************************************************************************************/
+/* Data phase of a CAN FD frame, from the same 12 MHz kernel clock as the nominal table.
+ * Computed, not measured on a bus (2026-11-30). */
+static const struct fdcan_timing data_timing_table[3] = {
+	{2,  8, 3},     /* CANFD500KBPS: 12 MHz / (2 * 12) = 500 kbps, SP=75% */
+	{1,  8, 3},     /* CANFD1MBPS:   12 MHz / (1 * 12) = 1 Mbps,   SP=75% */
+	{1,  3, 2},     /* CANFD2MBPS:   12 MHz / (1 * 6)  = 2 Mbps,   SP=67% */
+};
+static const uint32_t nominal_bps[4] = {125000u, 250000u, 500000u, 1000000u};
+static const uint32_t data_bps[3]    = {500000u, 1000000u, 2000000u};
+
+static int can_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate,
+                          const struct fdcan_timing *data, uint32_t frame_format,
+                          FunctionalState autort);
+
 int GO_communication_can_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate,
                             FunctionalState autort) {
+	return can_initialize(hfdcan, baudrate, NULL, FDCAN_FRAME_CLASSIC, autort);
+}
+
+/**************************************************************************************
+** \brief     Initialise an FDCAN peripheral for CAN FD. See GO_communication_can.h.
+***************************************************************************************/
+int GO_communication_can_fd_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate,
+                                        uint32_t data_baudrate, FunctionalState autort) {
+	if (baudrate >= 4 || data_baudrate >= 3) {
+		err("Invalid baudrate index %d / %d\n", baudrate, data_baudrate);
+		return -1;
+	}
+	if (data_bps[data_baudrate] < nominal_bps[baudrate]) {
+		err("The data baudrate is below the nominal baudrate\n");
+		return -1;
+	}
+	/* The same rate for both phases: FD frames without a bit rate switch. */
+	uint32_t format = (data_bps[data_baudrate] == nominal_bps[baudrate])
+	                  ? FDCAN_FRAME_FD_NO_BRS : FDCAN_FRAME_FD_BRS;
+	if (can_initialize(hfdcan, baudrate, &data_timing_table[data_baudrate], format, autort) != 0) {
+		return -1;
+	}
+	if (format == FDCAN_FRAME_FD_BRS) {
+		/* At the data bitrate the loop through the transceiver is a large part of a bit: the
+		 * controller measures it and samples its own bits that much later (secondary sample
+		 * point at the data sample point). */
+		const struct fdcan_timing *d = &data_timing_table[data_baudrate];
+		if (HAL_FDCAN_ConfigTxDelayCompensation(hfdcan, d->prescaler * d->seg1, 0u) != HAL_OK ||
+		    HAL_FDCAN_EnableTxDelayCompensation(hfdcan) != HAL_OK) {
+			err("Could not set the transmitter delay compensation\n");
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int can_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate,
+                          const struct fdcan_timing *data, uint32_t frame_format,
+                          FunctionalState autort) {
 	if (baudrate >= 4) {
 		err("Invalid baudrate index %d\n", baudrate);
 		return -1;
@@ -156,7 +209,7 @@ int GO_communication_can_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudra
 	const struct fdcan_timing *t = &timing_table[baudrate];
 
 	hfdcan->Init.ClockDivider         = FDCAN_CLOCK_DIV1;
-	hfdcan->Init.FrameFormat          = FDCAN_FRAME_CLASSIC;
+	hfdcan->Init.FrameFormat          = frame_format;
 	hfdcan->Init.Mode                 = FDCAN_MODE_NORMAL;
 	hfdcan->Init.AutoRetransmission   = autort;
 	hfdcan->Init.TransmitPause        = DISABLE;
@@ -165,10 +218,11 @@ int GO_communication_can_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudra
 	hfdcan->Init.NominalSyncJumpWidth = 1;
 	hfdcan->Init.NominalTimeSeg1      = t->seg1;
 	hfdcan->Init.NominalTimeSeg2      = t->seg2;
-	hfdcan->Init.DataPrescaler        = 1;
+	/* Classic CAN has no data phase: the values only have to be valid. */
+	hfdcan->Init.DataPrescaler        = data ? data->prescaler : 1;
 	hfdcan->Init.DataSyncJumpWidth    = 1;
-	hfdcan->Init.DataTimeSeg1         = 1;
-	hfdcan->Init.DataTimeSeg2         = 1;
+	hfdcan->Init.DataTimeSeg1         = data ? data->seg1 : 1;
+	hfdcan->Init.DataTimeSeg2         = data ? data->seg2 : 1;
 	hfdcan->Init.StdFiltersNbr        = 2;
 	hfdcan->Init.ExtFiltersNbr        = 2;
 	hfdcan->Init.TxFifoQueueMode      = FDCAN_TX_FIFO_OPERATION;
@@ -322,6 +376,102 @@ uint8_t can_get_busload(uint8_t channel)
                     / ((uint64_t)bitrate_bps[bitrate_idx] * (uint64_t)elapsed);
 
     return (load > 100u) ? 100u : (uint8_t)load;
+}
+
+/*==============================================================================================
+** CAN FD: frames by their length in bytes, sending, and a receive buffer of their own.
+==============================================================================================*/
+
+/* The bytes a data length code stands for; 9 to 15 only in a CAN FD frame. */
+static const uint8_t dlc_bytes[16] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 12u, 16u, 20u, 24u, 32u, 48u, 64u};
+
+void GO_communication_can_fd_pack_header(struct canfd_frame *frame,
+                                          FDCAN_RxHeaderTypeDef *header) {
+	bool fd = (header->FDFormat == FDCAN_FD_CAN);
+	uint8_t len = dlc_bytes[header->DataLength & 0xFu];
+
+	frame->id  = header->Identifier;
+	/* A classic frame never carries more than 8 bytes, whatever its DLC says. */
+	frame->len = (!fd && len > 8u) ? 8u : len;
+	frame->flags  = (header->IdType == FDCAN_EXTENDED_ID) ? CANFD_FLAG_EXTID : 0u;
+	frame->flags |= fd ? CANFD_FLAG_FDF : 0u;
+	frame->flags |= (fd && header->BitRateSwitch == FDCAN_BRS_ON) ? CANFD_FLAG_BRS : 0u;
+	frame->flags |= (header->ErrorStateIndicator == FDCAN_ESI_PASSIVE) ? CANFD_FLAG_ESI : 0u;
+	frame->flags |= (header->RxFrameType == FDCAN_REMOTE_FRAME) ? CANFD_FLAG_RTR : 0u;
+}
+
+int GO_communication_can_fd_send(FDCAN_HandleTypeDef *hfdcan,
+                                  const struct canfd_frame *frame) {
+	bool fd = (frame->flags & CANFD_FLAG_FDF) != 0u;
+	uint32_t code = 16u;
+	FDCAN_TxHeaderTypeDef header;
+
+	for (uint32_t i = 0u; i < 16u; i++) {
+		if (dlc_bytes[i] == frame->len) { code = i; break; }
+	}
+	/* No CAN FD length; more than a classic frame holds; a remote frame or a bit rate
+	 * switch outside its kind of frame. */
+	if (code > 15u || (!fd && frame->len > 8u)) { return -1; }
+	if (fd && (frame->flags & CANFD_FLAG_RTR) != 0u) { return -1; }
+	if (!fd && (frame->flags & CANFD_FLAG_BRS) != 0u) { return -1; }
+
+	header.Identifier          = frame->id;
+	header.IdType              = (frame->flags & CANFD_FLAG_EXTID) ? FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
+	header.TxFrameType         = (frame->flags & CANFD_FLAG_RTR) ? FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
+	header.DataLength          = code;
+	header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+	header.BitRateSwitch       = (frame->flags & CANFD_FLAG_BRS) ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
+	header.FDFormat            = fd ? FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
+	header.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
+	header.MessageMarker       = 0u;
+
+	return (HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &header, frame->data) == HAL_OK) ? 0 : -2;
+}
+
+static struct canfd_rx_slot_t s_fd_rx_buf[2][CANFD_RX_BUF_SIZE];
+
+void GO_communication_can_fd_rx_push(uint8_t canInterface, const struct canfd_frame *frame)
+{
+    if (canInterface > 1u) { return; }
+    for (uint8_t i = 0u; i < CANFD_RX_BUF_SIZE; i++) {
+        if (s_fd_rx_buf[canInterface][i].id == frame->id) {
+            memcpy(&s_fd_rx_buf[canInterface][i].frame, frame, sizeof(struct canfd_frame));
+            s_fd_rx_buf[canInterface][i].new_flag = true;
+            return;
+        }
+    }
+    /* No matching slot registered — frame discarded */
+}
+
+int GO_communication_can_fd_rx_get(uint8_t canInterface, uint32_t can_id,
+                                    struct canfd_frame *frame_out, bool *new_flag)
+{
+    if (canInterface > 1u) { return -1; }
+    for (uint8_t i = 0u; i < CANFD_RX_BUF_SIZE; i++) {
+        if (s_fd_rx_buf[canInterface][i].id == can_id) {
+            taskENTER_CRITICAL();
+            memcpy(frame_out, &s_fd_rx_buf[canInterface][i].frame, sizeof(struct canfd_frame));
+            *new_flag = s_fd_rx_buf[canInterface][i].new_flag;
+            s_fd_rx_buf[canInterface][i].new_flag = false;
+            taskEXIT_CRITICAL();
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int GO_communication_can_fd_rx_update_id(uint8_t canInterface, uint32_t old_id,
+                                          uint32_t new_id)
+{
+    if (canInterface > 1u) { return -1; }
+    for (uint8_t i = 0u; i < CANFD_RX_BUF_SIZE; i++) {
+        if (s_fd_rx_buf[canInterface][i].id == old_id) {
+            s_fd_rx_buf[canInterface][i].id       = new_id;
+            s_fd_rx_buf[canInterface][i].new_flag = false;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 /*==============================================================================================
