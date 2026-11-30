@@ -107,6 +107,16 @@ examples/    Self-contained main()s, one per topic (Linux only at present)
     must run from task context.
     See `code/GO_communication_can.h:121,154,190`.
 
+    **CAN FD (S1 only, since 2026-11-30, not tested on a bus):** a bus is initialised with
+    `GO_communication_can_fd_initialize(hfdcan, nominal, data, autort)` *instead of*
+    `GO_communication_can_initialize`; it then sends and receives both classic and FD frames.
+    FD frames are a `struct canfd_frame` (length in bytes, up to 64): fill one from the RX
+    header with `GO_communication_can_fd_pack_header` (ISR-safe, as is
+    `GO_communication_can_fd_rx_push`), send one with `GO_communication_can_fd_send` (task
+    context; -2 = the 3-frame TX FIFO is full). The buffer handed to `HAL_FDCAN_GetRxMessage`
+    must hold 64 bytes on **every** bus, FD or not: the HAL copies what the DLC says.
+    `can_busload_count_frame` counts classic frames only. Linux has no CAN FD API here.
+
 11. **ESP frames are queued, not paced by the caller (S1 only):**
     `GO_communication_esp.c::SendFrame()` returns immediately. A frame offered
     while the previous one is still on the UART waits in a TX queue

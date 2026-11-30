@@ -220,6 +220,124 @@ int GO_communication_can_rx_get(uint8_t canInterface, uint32_t can_id,
 int GO_communication_can_rx_update_id(uint8_t canInterface, uint32_t old_id,
                                        uint32_t new_id);
 
+/*==============================================================================================
+** CAN FD (S1) — beside the classic API above, which stays as it is.
+**
+** A bus is initialised either with GO_communication_can_initialize() (classic CAN only) or with
+** GO_communication_can_fd_initialize() (CAN FD: frames of up to 64 bytes, and a data bitrate for
+** the data phase of a frame with bit rate switching). A bus in FD mode still receives and sends
+** classic frames. Everything that reads a received frame on such a bus needs a buffer of
+** CANFD_MAX_DATA bytes: the HAL copies as many bytes as the frame says it has.
+**
+** NOT TESTED ON A BUS (2026-11-30): built for the S1, never run with a second CAN FD node.
+** The data bit timing and the transmitter delay compensation are computed, not measured.
+==============================================================================================*/
+
+/* Data bitrate index passed to GO_communication_can_fd_initialize() */
+#define CANFD500KBPS 0
+#define CANFD1MBPS   1
+#define CANFD2MBPS   2
+
+#define CANFD_MAX_DATA 64
+
+/* Flags of a canfd_frame */
+#define CANFD_FLAG_EXTID 0x01u  /* 29-bit identifier */
+#define CANFD_FLAG_FDF   0x02u  /* a CAN FD frame; clear: a classic frame (at most 8 bytes) */
+#define CANFD_FLAG_BRS   0x04u  /* its data phase runs at the data bitrate */
+#define CANFD_FLAG_ESI   0x08u  /* received: the sender was error passive */
+#define CANFD_FLAG_RTR   0x10u  /* a remote frame (classic only) */
+
+/** A CAN or CAN FD frame on the S1: its length in bytes, not as a DLC code. */
+struct canfd_frame {
+	uint32_t id;
+	uint8_t  len;    /* 0-8, 12, 16, 20, 24, 32, 48 or 64 */
+	uint8_t  flags;  /* CANFD_FLAG_* */
+	uint8_t  data[CANFD_MAX_DATA];
+};
+
+/**************************************************************************************
+** rief     Initialise an FDCAN peripheral for CAN FD (HAL init + global filter). Does
+**            NOT start the peripheral; call GO_communication_can_start() afterwards once
+**            all callbacks are registered. Use it instead of
+**            GO_communication_can_initialize(), not after it.
+** param     hfdcan        Pointer to the FDCAN handle (Instance must be set by caller).
+** param     baudrate      Nominal baudrate index (CAN125KBPS ... CAN1MBPS): arbitration,
+**                          and every classic frame.
+** param     data_baudrate Data baudrate index (CANFD500KBPS ... CANFD2MBPS): the data
+**                          phase of an FD frame sent with CANFD_FLAG_BRS. Not below the
+**                          nominal baudrate.
+** param     autort        ENABLE / DISABLE automatic retransmission.
+** eturn    0 on success, -1 on error.
+***************************************************************************************/
+int GO_communication_can_fd_initialize(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate,
+                                        uint32_t data_baudrate, FunctionalState autort);
+
+/**************************************************************************************
+** rief     Turn an FDCAN RX header into a canfd_frame: identifier, length in bytes and
+**            flags. The data is read by HAL_FDCAN_GetRxMessage() into frame->data.
+**            Safe from the FIFO RX callback (ISR context).
+** param     frame   Output frame.
+** param     header  FDCAN RX header from HAL_FDCAN_GetRxMessage().
+** eturn    none
+***************************************************************************************/
+void GO_communication_can_fd_pack_header(struct canfd_frame *frame,
+                                          FDCAN_RxHeaderTypeDef *header);
+
+/**************************************************************************************
+** rief     Send a classic or CAN FD frame (task context). A length that is no CAN FD
+**            length, or more than 8 bytes without CANFD_FLAG_FDF, is refused.
+** param     hfdcan  FDCAN handle of a started bus. An FD frame needs a bus initialised
+**                    with GO_communication_can_fd_initialize().
+** param     frame   The frame to send.
+** eturn    0 when the frame is in the transmit FIFO, -1 for a frame that cannot be
+**            sent as it is, -2 when the transmit FIFO is full (3 frames).
+***************************************************************************************/
+int GO_communication_can_fd_send(FDCAN_HandleTypeDef *hfdcan,
+                                  const struct canfd_frame *frame);
+
+/** Maximum number of CAN IDs buffered per bus for CAN FD (override before including if needed). */
+#ifndef CANFD_RX_BUF_SIZE
+#define CANFD_RX_BUF_SIZE 10
+#endif
+
+/** One slot in the per-bus CAN FD receive buffer. */
+struct canfd_rx_slot_t {
+	uint32_t           id;
+	volatile bool      new_flag;
+	struct canfd_frame frame;
+};
+
+/**************************************************************************************
+** rief     Push a received frame into the per-bus CAN FD buffer (ISR context: call
+**            from the FDCAN FIFO0 RX callback). The last frame of an ID wins; a frame
+**            whose ID has no slot is discarded.
+** param     canInterface  CAN bus index (0 = FDCAN1, 1 = FDCAN2).
+** param     frame         Pointer to the received frame.
+** eturn    none
+***************************************************************************************/
+void GO_communication_can_fd_rx_push(uint8_t canInterface, const struct canfd_frame *frame);
+
+/**************************************************************************************
+** rief     Retrieve a buffered CAN FD frame by CAN ID (task context).
+** param     canInterface  CAN bus index (0 = FDCAN1, 1 = FDCAN2).
+** param     can_id        CAN identifier to look up.
+** param     frame_out     Destination for the copied frame.
+** param     new_flag      Set to true if a new frame arrived since the last call.
+** eturn    0 on success, -1 if the ID is not registered.
+***************************************************************************************/
+int GO_communication_can_fd_rx_get(uint8_t canInterface, uint32_t can_id,
+                                    struct canfd_frame *frame_out, bool *new_flag);
+
+/**************************************************************************************
+** rief     Register a CAN ID in the per-bus CAN FD buffer, or replace one.
+** param     canInterface  CAN bus index (0 = FDCAN1, 1 = FDCAN2).
+** param     old_id        Current CAN ID to replace (0 = claim an empty slot).
+** param     new_id        New CAN ID to register.
+** eturn    0 on success, -1 if no matching or empty slot was found.
+***************************************************************************************/
+int GO_communication_can_fd_rx_update_id(uint8_t canInterface, uint32_t old_id,
+                                          uint32_t new_id);
+
 #endif /* GOCONTROLL_STM */
 
 
