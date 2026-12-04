@@ -89,7 +89,7 @@ extern "C" {
 **   0x30–0x3F  ESP → STM32H  MQTT events
 **   0x40–0x4F  ESP → STM32H  GPS data
 **   0x50–0x5F  ESP → STM32H  modem / LTE status
-**   0x60–0x7F  service firmware (not used by the application)
+**   0x60–0x7F  service firmware; the application uses only IDENTITY_REQUEST/IDENTITY
 **   0x80–0x8F  XCP tunnel to the Bluetooth host (S1-kennisbank s1-uart-esp-stm32 §4.15)
 ==============================================================================================*/
 typedef enum
@@ -118,6 +118,13 @@ typedef enum
     ESPIF_MSG_GPS_DATA          = 0x40u,  /**< GPS fix. Payload: 25 bytes fixed.              */
     ESPIF_MSG_MODEM_STATUS      = 0x50u,  /**< Modem state + IP. Payload: variable.           */
 
+    /* Identity, borrowed from the service link (S1-kennisbank servicemodus-en-updates.md §8).
+     * ESP firmware 2.0.0 and later answer IDENTITY_REQUEST in every mode, the application's
+     * too; an older ESP does not answer. The ESP follows IDENTITY with a SETTINGS frame
+     * (0x78), which the application ignores. */
+    ESPIF_MSG_IDENTITY_REQUEST  = 0x61u,  /**< STM32H → ESP: ask for IDENTITY. Payload: none. */
+    ESPIF_MSG_IDENTITY          = 0x71u,  /**< ESP → STM32H: INFO TLVs [type][len][value].   */
+
     /* XCP tunnel: payload = one or more records [len(u8)][XCP packet of len bytes] */
     ESPIF_MSG_XCP_CTO           = 0x80u,  /**< ESP → STM32H: XCP commands from the Bluetooth host.     */
     ESPIF_MSG_XCP_DTO           = 0x81u,  /**< STM32H → ESP: XCP responses and DAQ packets. No ACK.    */
@@ -137,6 +144,17 @@ typedef enum
 #define ESPIF_MODEM_STATUS_OFF           0u
 #define ESPIF_MODEM_STATUS_CONNECTING    1u
 #define ESPIF_MODEM_STATUS_CONNECTED     2u
+
+/*==============================================================================================
+** INFO TLV types in the ESPIF_MSG_IDENTITY payload (the BT_INFO_* codes of the ESP,
+** S1-kennisbank ble-gatt-profile.md §1.7). A type without a value is left out.
+==============================================================================================*/
+#define ESPIF_INFO_ESP_VERSION           0x0Bu  /**< 3 bytes {major, minor, patch}           */
+#define ESPIF_INFO_ESP_SERIAL            0x0Eu  /**< ASCII 12 chars, eFuse MAC as hex        */
+#define ESPIF_INFO_CONTROLLER_SERIAL     0x18u  /**< ASCII 1–19 chars, provisioned serial    */
+
+/** Buffer size for the controller serial: 19 characters + terminator. */
+#define ESPIF_CONTROLLER_SERIAL_MAXLEN   20u
 
 /*==============================================================================================
 ** Fixed-format payload structs (packed, little-endian).
@@ -401,9 +419,53 @@ void GO_communication_esp_mqtt_sub_register(EspInterface_MqttSubData_t *sub);
 ***************************************************************************************/
 void GO_communication_esp_mqtt_unsubscribe(const char *topic);
 
+/* --- Controller identity --- */
+
+/**************************************************************************************
+** \brief     Ask the ESP for its IDENTITY (ESPIF_MSG_IDENTITY_REQUEST). The answer comes
+**            asynchronously; read it with GO_communication_esp_get_controller_serial().
+**
+**            The controller serial is written into the ESP over Bluetooth, with the
+**            Deployment Tool (tools/s1_ble.py config --serial) or during provisioning;
+**            the ESP keeps it in NVS. Only ESP firmware 2.0.0 and later answer.
+**
+**            The ESP may still be starting when the application boots, so ask again
+**            until GO_communication_esp_identity_received() is true, for instance every
+**            few seconds from a task, and give up after a while: an older ESP never
+**            answers. Call it from a task, not before osKernelStart().
+** \return    none
+***************************************************************************************/
+void GO_communication_esp_request_identity(void);
+
+/**************************************************************************************
+** \brief     Whether an IDENTITY has arrived since start-up, with or without a serial.
+** \return    true once the ESP has answered.
+***************************************************************************************/
+bool GO_communication_esp_identity_received(void);
+
+/**************************************************************************************
+** \brief     Copy the controller serial of the last IDENTITY.
+** \param     out   Destination; always null-terminated when size > 0.
+** \param     size  Size of out; ESPIF_CONTROLLER_SERIAL_MAXLEN holds every serial.
+** \return    true when the ESP reported a serial and it fitted in out; false when no
+**            IDENTITY arrived yet, the controller has no serial, or out is too small
+**            (out is then "").
+***************************************************************************************/
+bool GO_communication_esp_get_controller_serial(char *out, size_t size);
+
 /*==============================================================================================
 ** Weak callbacks — override in application code to receive events from the ESP.
 ==============================================================================================*/
+
+/**************************************************************************************
+** \brief     Called from the UART interrupt for every IDENTITY of the ESP, after the
+**            driver has taken the controller serial from it. tlvs holds the INFO TLVs
+**            [type][len][value] (ESPIF_INFO_*) and is valid only during the call.
+** \param     tlvs  The IDENTITY payload.
+** \param     len   Its length in bytes.
+** \return    none
+***************************************************************************************/
+void GO_communication_esp_on_identity(const uint8_t *tlvs, uint16_t len);
 
 /**************************************************************************************
 ** \brief     Called when the ESP reports an MQTT broker connection state change.

@@ -141,6 +141,11 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 static EspInterface_MqttSubData_t *s_mqtt_subs[ESPIF_MQTT_SUB_MAX];
 static uint8_t                     s_mqtt_nsubs = 0u;
 
+/* Controller identity, from ESPIF_MSG_IDENTITY. Written in the UART interrupt, read by
+ * tasks under the same PRIMASK lock as the TX queue. */
+static char             s_controller_serial[ESPIF_CONTROLLER_SERIAL_MAXLEN];
+static volatile uint8_t s_identity_received = 0u;
+
 /* Single-byte receive buffer for interrupt-driven RX */
 static uint8_t s_rx_byte;
 
@@ -246,6 +251,35 @@ static void SendAck(uint8_t msg_id)
 /* Forward declaration — defined below in the public API section. */
 static void EspInterface_OnMqttReceived(const char *topic,
                                         const uint8_t *payload, uint16_t len);
+
+/* IDENTITY: INFO TLVs [type][len][value]. Takes the controller serial; a TLV that runs
+ * past the payload ends the walk. No serial in the frame means the controller has none. */
+static void OnIdentity(const uint8_t *payload, uint16_t len)
+{
+    char     serial[ESPIF_CONTROLLER_SERIAL_MAXLEN] = {0};
+    uint16_t off = 0u;
+    while ((uint16_t)(off + 2u) <= len)
+    {
+        uint8_t  type  = payload[off];
+        uint8_t  vlen  = payload[off + 1u];
+        uint16_t value = (uint16_t)(off + 2u);
+        if ((uint16_t)(value + vlen) > len) { break; }
+        if (type == ESPIF_INFO_CONTROLLER_SERIAL &&
+            vlen > 0u && vlen < ESPIF_CONTROLLER_SERIAL_MAXLEN)
+        {
+            memcpy(serial, payload + value, vlen);
+            serial[vlen] = '\0';
+        }
+        off = (uint16_t)(value + vlen);
+    }
+
+    uint32_t key = TxLock();
+    memcpy(s_controller_serial, serial, sizeof(s_controller_serial));
+    s_identity_received = 1u;
+    TxUnlock(key);
+
+    GO_communication_esp_on_identity(payload, len);
+}
 
 /*==============================================================================================
 ** Frame dispatcher — called after a complete, CRC-verified frame is received.
@@ -353,6 +387,12 @@ static void DispatchFrame(uint8_t msg_id, const uint8_t *payload, uint16_t len)
         /* ------------------------------------------------------------------ */
         case ESPIF_MSG_XCP_CLOSE:
             GO_communication_esp_on_xcp_close();
+            break;
+
+        /* ------------------------------------------------------------------ */
+        case ESPIF_MSG_IDENTITY:
+            OnIdentity(payload, len);
+            SendAck(ESPIF_MSG_IDENTITY);
             break;
 
         /* ------------------------------------------------------------------ */
@@ -797,6 +837,47 @@ void GO_communication_esp_mqtt_unsubscribe(const char *topic)
     SendFrame(ESPIF_MSG_MQTT_UNSUBSCRIBE, buf, (uint16_t)(1u + topic_len));
 }
 
+/**************************************************************************************
+** \brief     Ask the ESP for its IDENTITY; the answer arrives asynchronously.
+** \return    none
+***************************************************************************************/
+void GO_communication_esp_request_identity(void)
+{
+    SendFrame(ESPIF_MSG_IDENTITY_REQUEST, NULL, 0u);
+}
+
+/**************************************************************************************
+** \brief     Whether an IDENTITY has arrived since start-up, with or without a serial.
+** \return    true once the ESP has answered.
+***************************************************************************************/
+bool GO_communication_esp_identity_received(void)
+{
+    return s_identity_received != 0u;
+}
+
+/**************************************************************************************
+** \brief     Copy the controller serial of the last IDENTITY.
+** \param     out   Destination; always null-terminated when size > 0.
+** \param     size  Size of out.
+** \return    true when there is a serial and it fitted in out.
+***************************************************************************************/
+bool GO_communication_esp_get_controller_serial(char *out, size_t size)
+{
+    if (out == NULL || size == 0u) { return false; }
+    out[0] = '\0';
+
+    uint32_t key = TxLock();
+    size_t n  = strnlen(s_controller_serial, sizeof(s_controller_serial));
+    bool   ok = (n > 0u && n < size);
+    if (ok)
+    {
+        memcpy(out, s_controller_serial, n);
+        out[n] = '\0';
+    }
+    TxUnlock(key);
+    return ok;
+}
+
 /*==============================================================================================
 ** HAL UART callback — routes incoming bytes to the EspInterface RX state machine.
 ** Called from the UART interrupt (HAL_UART_IRQHandler) after each received byte.
@@ -911,6 +992,19 @@ __attribute__((weak)) void GO_communication_esp_on_xcp_cto(const uint8_t *packet
 ***************************************************************************************/
 __attribute__((weak)) void GO_communication_esp_on_xcp_close(void)
 {
+}
+
+/**************************************************************************************
+** \brief     Called from the UART interrupt for every IDENTITY of the ESP, after the
+**            driver has taken the controller serial from it. Default: nothing.
+** \param     tlvs  The INFO TLVs [type][len][value]; valid only during the call.
+** \param     len   Their length in bytes.
+** \return    none
+***************************************************************************************/
+__attribute__((weak)) void GO_communication_esp_on_identity(const uint8_t *tlvs, uint16_t len)
+{
+    (void)tlvs;
+    (void)len;
 }
 
 /**************************************************************************************
