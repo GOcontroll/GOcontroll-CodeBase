@@ -376,6 +376,24 @@ int GO_communication_modules_initialize(uint8_t moduleslot) {
 			dbg("no module present\n");
 			break;
 		}
+		/* Anything left that is not a checksum-valid bootloader frame (9, 45, 9) is a
+		 * garbled reply: wrong checksum AND none of the three header bytes matching, so
+		 * neither retry above caught it. Never go on with it. The module is registered
+		 * from THIS frame (bytes 6..12), so a garbled one registered the module with a
+		 * wrong identity as soon as the second escape happened to answer correctly:
+		 * an input module as "absent" (id 0), an output module with sw_version 0 and
+		 * therefore the legacy SPI protocol, which current firmware ignores. Both fail
+		 * silently until the next start. Seen on a Moduline L4 in 5 of 38 starts, e.g.
+		 * registered as [0,0,0,0,0,0,0] and [30,0,1,0,0,0,0].
+		 * Reported with err() so the raw header is in the log without debug output. */
+		if (res || dataRxBoot[0] != 9 || dataRxBoot[1] != BOOTMESSAGELENGTH - 1 ||
+			dataRxBoot[2] != 9) {
+			err("module %d: garbled bootloader reply [%d, %d, %d, .. id %d, %d, %d, %d], "
+				"attempt %d of 5\n",
+				moduleslot + 1, dataRxBoot[0], dataRxBoot[1], dataRxBoot[2],
+				dataRxBoot[6], dataRxBoot[7], dataRxBoot[8], dataRxBoot[9], i + 1);
+			continue;
+		}
 		uint8_t dataTxFirm[BOOTMESSAGELENGTHCHECK] = {0};
 		uint8_t dataRxFirm[BOOTMESSAGELENGTHCHECK] = {0};
 		/* Same re-arm settle as above, between the two back-to-back escapes. */
