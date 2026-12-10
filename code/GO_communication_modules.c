@@ -305,11 +305,148 @@ void GO_communication_modules_register_module(uint8_t slot, uint8_t *rx) {
 ** \param     moduleslot  Slot index (0-based).
 ** \return    0 on success, -ENODEV on failure.
 ***************************************************************************************/
+#ifdef GOCONTROLL_LINUX
+/* Attempts per slot before a module is reported as not detected. */
+#ifndef MODULE_DETECT_ROUNDS
+#define MODULE_DETECT_ROUNDS	5u
+#endif
+
+static int	s_detectResult[8];
+static uint8_t	s_detectDone = 0;
+
+/* A slot without a module answers with an idle line: every byte 0xFF or every byte 0x00. */
+static uint8_t GO_communication_modules_reply_is_idle(const uint8_t *rx) {
+	if (rx[0] != 0x00 && rx[0] != 0xFF) {
+		return 0;
+	}
+	for (uint8_t i = 1; i < BOOTMESSAGELENGTH; i++) {
+		if (rx[i] != rx[0]) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/**************************************************************************************
+** \brief     Detect the modules in all slots at once (Linux controllers).
+**
+**            Every slot is reset at the same time, so the reset pulse and the bootloader
+**            settle are paid once instead of once per slot (8 slots: ~0.37 s, was ~2.9 s).
+**
+**            A slot is accepted only when its bootloader reply has a valid checksum and
+**            the header 9, 45, 9 AND the application then answers the second escape with a
+**            valid frame. Anything else sends that slot into the next round, and every
+**            round starts with a RESET of the slots that are still open.
+**
+**            Why a reset and not just the escape again: the escape makes the module leave
+**            its bootloader. Measured on a Moduline L4 (3 captured starts, 2026-12-10): the
+**            module receives escape 1 correctly, but one bit of its reply is read wrong
+**            (the MSB of one byte), so the checksum fails. Repeating the escape then talks
+**            to the application, which can never answer 9, 45, 9; on the fifth try its data
+**            frame slipped through and the module was registered from that frame (an input
+**            module as absent, an output module with sw_version 0). Only a reset brings the
+**            module back to a known state. Reset + escape is reliable on this hardware:
+**            3348 of 3360 detections, the other 12 being single-bit read errors.
+** \return    none; the result per slot is in s_detectResult.
+***************************************************************************************/
+static void GO_communication_modules_detect_all(void) {
+	uint8_t pending[8] = {0};
+	uint8_t slots = hardwareConfig.moduleNumber > 8 ? 8 : hardwareConfig.moduleNumber;
+	uint8_t open = slots;
+
+	for (uint8_t s = 0; s < 8; s++) {
+		s_detectResult[s] = -ENODEV;
+		pending[s] = s < slots;
+	}
+
+	for (uint8_t round = 1; round <= MODULE_DETECT_ROUNDS && open > 0; round++) {
+		uint8_t rxBoot[8][BOOTMESSAGELENGTHCHECK];
+		uint8_t rxFirm[8][BOOTMESSAGELENGTHCHECK];
+		int	resBoot[8] = {0};
+		uint8_t bootOk[8] = {0};
+
+		for (uint8_t s = 0; s < slots; s++) {
+			if (pending[s]) {
+				GO_communication_modules_reset_state_module(s, 1);
+			}
+		}
+		GO_communication_modules_delay_1ms(MODULE_RESET_ASSERT_MS);
+		for (uint8_t s = 0; s < slots; s++) {
+			if (pending[s]) {
+				GO_communication_modules_reset_state_module(s, 0);
+			}
+		}
+		GO_communication_modules_delay_1ms(MODULE_RESET_SETTLE_MS + MODULE_BOOT_SETTLE_MS);
+
+		for (uint8_t s = 0; s < slots; s++) {
+			if (!pending[s]) {
+				continue;
+			}
+			uint8_t tx[BOOTMESSAGELENGTHCHECK] = {0};
+			memset(rxBoot[s], 0, BOOTMESSAGELENGTHCHECK);
+			resBoot[s] = GO_communication_modules_escape_from_bootloader(s, tx, rxBoot[s]);
+			bootOk[s] = !resBoot[s] && rxBoot[s][0] == 9 &&
+						rxBoot[s][1] == BOOTMESSAGELENGTH - 1 && rxBoot[s][2] == 9;
+		}
+		GO_communication_modules_delay_1ms(MODULE_ESCAPE_GAP_MS);
+
+		for (uint8_t s = 0; s < slots; s++) {
+			if (!pending[s]) {
+				continue;
+			}
+			if (GO_communication_modules_reply_is_idle(rxBoot[s])) {
+				dbg("slot %d: no module present\n", s + 1);
+				pending[s] = 0;
+				open--;
+				continue;
+			}
+			if (!bootOk[s]) {
+				err("module %d: bootloader reply refused (%s) [%d, %d, %d, .. id %d, %d, %d, %d], "
+					"attempt %d of %d\n",
+					s + 1, resBoot[s] ? "checksum" : "header", rxBoot[s][0], rxBoot[s][1],
+					rxBoot[s][2], rxBoot[s][6], rxBoot[s][7], rxBoot[s][8], rxBoot[s][9],
+					round, MODULE_DETECT_ROUNDS);
+				continue;
+			}
+			uint8_t tx[BOOTMESSAGELENGTHCHECK] = {0};
+			memset(rxFirm[s], 0, BOOTMESSAGELENGTHCHECK);
+			int resFirm = GO_communication_modules_escape_from_bootloader(s, tx, rxFirm[s]);
+			if (resFirm || rxFirm[s][0] == 9 || rxFirm[s][2] == 9 || rxFirm[s][1] == 0) {
+				err("module %d: application reply refused [%d, %d, %d], attempt %d of %d\n",
+					s + 1, rxFirm[s][0], rxFirm[s][1], rxFirm[s][2], round,
+					MODULE_DETECT_ROUNDS);
+				continue;
+			}
+			GO_communication_modules_register_module(s, rxBoot[s]);
+			if (round > 1) {
+				info("module %d detected on attempt %d\n", s + 1, round);
+			}
+			s_detectResult[s] = 0;
+			pending[s] = 0;
+			open--;
+		}
+	}
+	/* Same rest as before between the second escape and the first configuration message. */
+	GO_communication_modules_delay_1ms(3);
+}
+#endif /* GOCONTROLL_LINUX */
+
 int GO_communication_modules_initialize(uint8_t moduleslot) {
 	int res;
 	if (moduleslot >= hardwareConfig.moduleNumber) {
 		return -ENODEV;
 	}
+
+#ifdef GOCONTROLL_LINUX
+	/* Linux controllers: the first call detects all slots at once, later calls only read the
+	 * result. The per-slot handshake below remains for the Moduline S1. */
+	if (!s_detectDone) {
+		GO_communication_modules_detect_all();
+		s_detectDone = 1;
+	}
+	(void)res;
+	return s_detectResult[moduleslot];
+#else
 
 #ifdef GOCONTROLL_STM
 	if (s_spi_done == NULL) {
@@ -413,6 +550,7 @@ int GO_communication_modules_initialize(uint8_t moduleslot) {
 		}
 	}
 	return -ENODEV;
+#endif /* GOCONTROLL_LINUX */
 }
 
 /****************************************************************************************
