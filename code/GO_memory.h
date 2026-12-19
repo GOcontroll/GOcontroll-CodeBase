@@ -4,7 +4,7 @@
  *         Combines MemoryEmulation (key-value NVM) and MemoryDiagnostic (DTC storage).
  *
  *         Platform selection via preprocessor define:
- *           GOCONTROLL_STM  →  STM32H5 (Moduline S1): TODO — Flash/EEPROM backend
+ *           GOCONTROLL_STM  →  STM32H5 (Moduline S1): internal flash, bank 2 sectors 124-127
  *           (default)       →  Linux/IMX8 (Moduline L4 / Moduline M1): filesystem
  * \internal
  *----------------------------------------------------------------------------------------
@@ -62,7 +62,11 @@ extern "C" {
 /**************************************************************************************
 ** \brief     Initialize the memory emulation storage.
 **            Linux:  creates /usr/mem-sim/ and /etc/go-simulink/ if absent.
-**            STM32:  TODO — initialize Flash/EEPROM backend.
+**            STM32:  selects the active flash page (sectors 124/125, recovers an
+**                    interrupted compaction) and creates the lock. Call it once in
+**                    main(), before osKernelStart() and before any read or write:
+**                    without it every read finds nothing and every write goes to
+**                    address 0, so stored values are lost at each start.
 ** \return    none
 ***************************************************************************************/
 void GO_memory_emulation_initialize(void);
@@ -71,7 +75,10 @@ void GO_memory_emulation_initialize(void);
 ** \brief     Write a key-value pair to persistent storage.
 **            Linux:  key is a file path ("/usr/mem-sim/key" for NVM,
 **                    "/dev/shm/key" for volatile).
-**            STM32:  TODO — key interpretation to be defined (e.g. index or label).
+**            STM32:  the key is any string; its djb2 hash identifies the entry (two
+**                    keys with the same hash share one value). Each write appends a
+**                    16-byte entry; a full page is compacted into the other one
+**                    (at most 512 distinct keys).
 ** \param     key       storage identifier
 ** \param     value     value to store
 ** \param     oldValue  previous value; updated on write. Pass NULL on first init.
@@ -82,7 +89,7 @@ void GO_memory_emulation_write(char *key, float value, float *oldValue);
 /**************************************************************************************
 ** \brief     Read a key-value pair from persistent storage.
 **            Linux:  key is a file path.
-**            STM32:  TODO — key interpretation to be defined.
+**            STM32:  the key is any string, looked up by its djb2 hash.
 ** \param     key    storage identifier
 ** \param     value  output pointer; unchanged if the key is not found
 ** \return    none
@@ -167,7 +174,7 @@ int GO_config_changed(void);
 /**************************************************************************************
 ** \brief     Initialize the diagnostic code storage.
 **            Linux:  creates /usr/mem-diag/ directory if absent.
-**            STM32:  TODO — initialize Flash/EEPROM DTC region.
+**            STM32:  selects the active DTC flash page (sectors 126/127).
 ** \return    none
 ***************************************************************************************/
 void GO_memory_diagnostic_initialize(void);

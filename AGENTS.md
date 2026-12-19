@@ -220,6 +220,13 @@ examples/    Self-contained main()s, one per topic (Linux only at present)
     and set the field directly afterwards, and only when the module's rating allows it.
     See `examples/output_module_6ch_s1/output_module_6ch_s1.c` (`build_config`).
 
+18. **`GO_memory_emulation_initialize()` must run once in `main()`, before any
+    `GO_memory_emulation_read()`/`_write()` and before `osKernelStart()`.** On the S1 it
+    selects the active flash page and creates the lock; without it every read finds
+    nothing and every write goes to address 0, so every stored value silently returns to
+    its default at each start (found 2026-12-19). On Linux it creates the storage
+    directories. See `code/GO_memory.h`.
+
 ---
 
 ## Where to look
