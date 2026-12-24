@@ -125,6 +125,15 @@ examples/    Self-contained main()s, one per topic (Linux only at present)
     `set_mqtt_config` + `enable_mqtt` directly after each other all reach the
     ESP.
 
+    `GO_communication_mqtt_publish()` / `GO_communication_esp_mqtt_publish()` may be
+    called from **more than one task** (since December 2026): the frame is put
+    together in the TX queue under the TX lock (PRIMASK), not in a shared buffer. Before
+    that, a task that pre-empted another one in the middle of a publish overwrote the
+    static frame buffer, and a topic went out with the other task's payload under a
+    valid CRC. Topic and payload must not change during the call. The one-time setup
+    calls `set_modem_config` and `set_mqtt_config` still build their frame in a static
+    buffer: call them from one task (start-up).
+
     Until November 2026 the second and later frames were **silently dropped**;
     that is what kept the Simulink MQTT Broker block from ever starting the
     modem and the MQTT client. A frame is now only lost when the queue is full,
@@ -227,6 +236,19 @@ examples/    Self-contained main()s, one per topic (Linux only at present)
     its default at each start (found 2026-12-19). On Linux it creates the storage
     directories. See `code/GO_memory.h`.
 
+19. **Loadcell module: poll at a FIXED period, and treat `-EBADMSG` as "no reading yet".**
+    The module firmware (`Module-Loadcell` 0.0.1) refreshes its data frame only when it
+    can predict the next frame: after three successive intervals within 3 ms of their
+    mean, 5 ms before the next one is due. Until then, and after an irregular gap, it
+    repeats its previous frame — after power-up its module-information frame, which
+    `GO_module_loadcell_receive_values()` refuses with `-EBADMSG` (decoded as data it
+    reads channel 1 = 17105428). Use `osDelayUntil()` on S1. `value[]` is in the unit
+    `FullScale` was given in, truncated to a whole number; `LOADCELLSENSITIVITY_RAW` is a
+    division by zero in that firmware. Until December 2026 the driver sent module-type
+    byte 15 where the firmware expects 14, so configuration and tare never reached the
+    module. Not run on hardware on an S1.
+    See `examples/loadcell_module_s1/loadcell_module_s1.md`.
+
 ---
 
 ## Where to look
@@ -243,6 +265,9 @@ The source-of-truth lives in:
   that a configuration actually reached the module, and the diagnosis table for
   "communicates fine but drives nothing". Read this before touching module output code
   on an S1.
+- `examples/loadcell_module_s1/loadcell_module_s1.{c,md}` — the loadcell module on an
+  S1: bring-up order, the frames as the module firmware reads them, what a reading
+  means, and what is not confirmed on hardware (the example has not run on a module).
 - `examples/examples.md` — one-line description per example.
 
 ---
@@ -277,6 +302,15 @@ The source-of-truth lives in:
 - **CAN bus stops after one bus-off** → recovery only happens when
   `GO_communication_can_bus_off_recovery` is wired into the
   `HAL_FDCAN_ErrorStatusCallback` (S1). See rule 10.
+- **A loadcell channel reads 17105428, or a weight that never changes** → the module
+  is not (yet) sending data frames: it answers with its module-information frame or
+  repeats its last frame because the polling period is not steady. Check the return
+  value of `GO_module_loadcell_receive_values()` (`-EBADMSG`) and the loop timing. See
+  rule 19.
+- **A loadcell module ignores its configuration and its tare** → a CodeBase from
+  before December 2026 (module-type byte 15 instead of 14). See rule 19.
+- **Link error `undefined reference to GO_module_loadcell_*` on S1** → a `make/s1.mk`
+  from before December 2026, which did not compile `GO_module_loadcell.c`.
 - **Frames to the ESP go missing** (publishes that never arrive) →
   `GO_communication_esp_tx_dropped()` is not 0: the application offers
   frames faster than the UART carries them and the TX queue is full. See
@@ -336,8 +370,8 @@ The source-of-truth lives in:
   (`if (++cycle >= PRINT_INTERVAL_CYCLES) { cycle = 0; ... }`). See any example.
 - Always register a shutdown callback via `GO_board_exit_program(callback)` on
   Linux. The callback should turn outputs off and stop background threads.
-- Module instances are static `_inputModule` / `_outputModule` / `_bridgeModule`
-  structs at file scope — do not allocate on the stack inside `main()`.
+- Module instances are static `_inputModule` / `_outputModule` / `_bridgeModule` /
+  `_loadcellModule` structs at file scope — do not allocate on the stack inside `main()`.
 - For new examples, mirror the file-level doc-block style in
   `examples/input_module_6ch/input_module_6ch.c` (purpose, configuration table,
   initialisation order, "this example demonstrates").

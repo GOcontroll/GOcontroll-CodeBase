@@ -131,6 +131,9 @@ void GO_communication_mqtt_enable(bool enable);
 /**************************************************************************************
  * \brief  Publish a message to a topic.
  *
+ *         S1: may be called from more than one task at the same time; topic and
+ *         payload must not change during the call.
+ *
  * \param  topic    Null-terminated topic string.
  * \param  payload  Pointer to payload data (may contain binary data).
  * \param  len      Length of payload in bytes.

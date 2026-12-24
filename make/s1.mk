@@ -151,7 +151,7 @@ UNIT_SOURCES := $(foreach d,$(UNIT_DIRS),$(wildcard $(d)/src/*.c))
 # internal GOCONTROLL_STM branch (or is platform-agnostic).
 #
 # Module drivers: ALL types the configurator offers (input, 4-20 mA, bridge,
-# output), not only the ones a project uses. The application-builder never edits
+# output, loadcell), not only the ones a project uses. The application-builder never edits
 # the build rules, so a list with only GO_module_input.c let every project with an
 # output or bridge module fail at link time (undefined reference to
 # GO_module_output_*). -ffunction-sections plus --gc-sections drop the drivers a
@@ -169,6 +169,7 @@ CODEBASE_ROOT_SOURCES := \
 	$(CODEBASE)/code/modules/GO_module_bridge.c \
 	$(CODEBASE)/code/modules/GO_module_input.c \
 	$(CODEBASE)/code/modules/GO_module_input_420ma.c \
+	$(CODEBASE)/code/modules/GO_module_loadcell.c \
 	$(CODEBASE)/code/modules/GO_module_output.c \
 	$(CODEBASE)/code/print.c
 

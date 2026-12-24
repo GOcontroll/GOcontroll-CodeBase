@@ -101,7 +101,7 @@ Op de Cortex-M33 telt bovenop het eigen frame van een taak altijd extra overhead
 |---|---|
 | FreeRTOS context-switch (registers opslaan) | ~68 |
 | `snprintf` met `double`-argument via soft-float libgcc | ~400 |
-| MQTT send-keten (`mqtt_pub` → `SendFrame`) | ~88 |
+| MQTT send-keten (`GO_communication_mqtt_publish` → `GO_communication_esp_mqtt_publish` → `SendFrameParts`) | ~120 |
 
 De chip heeft alleen een **single-precision FPU**. Elk `double`-argument in
 `snprintf("%.6f", ...)` valt terug op software-drijvendepuntrekening in libgcc en

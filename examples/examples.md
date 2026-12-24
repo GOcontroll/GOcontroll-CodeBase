@@ -49,6 +49,9 @@ examples/
 │   └── output_module_6ch_s1.md
 ├── output_module_10ch/
 │   └── output_module_10ch.c
+├── loadcell_module_s1/             # Moduline S1 (FreeRTOS)
+│   ├── loadcell_module_s1.c
+│   └── loadcell_module_s1.md
 └── bridge_module/
     └── bridge_module.c
 ```
@@ -184,6 +187,24 @@ Implements AGENTS.md rules 2, 4, 8, 13, 14, 15 and 16.
 Drives a 10-channel output module on slot 2. All 10 channels are configured as
 high-side boolean outputs and cycle on one at a time, switching each on for
 500 ms before moving to the next.
+
+---
+
+### loadcell_module_s1  *(Moduline S1)*
+
+#### `loadcell_module_s1`
+Reads the four channels of a loadcell module on slot 1 every 10 ms and logs them once per
+second; other tasks read the last value with `loadcell_module_s1_get()` (which says "no fresh
+reading" instead of returning 0) and zero a channel with `loadcell_module_s1_tare()`.
+Demonstrates the bring-up order with every return value checked, one configuration upload,
+the fixed polling period the module needs before it sends data, and the tare offset.
+
+**Not run on hardware**: it compiles and links in an S1 build and its frames were checked
+against the module firmware source. `loadcell_module_s1.md` lists the frames, what a reading
+means (the unit of `FullScale` is the unit and resolution of the value), the two driver
+corrections of December 2026, and every delay and behaviour that is not confirmed on a module.
+
+Implements AGENTS.md rules 2, 4, 8, 13, 15, 16 and 17.
 
 ---
 

@@ -39,7 +39,9 @@ On a **Moduline S1**, start from
 before writing module-output code. It is the canonical bring-up procedure —
 including the timings, how to verify that a configuration actually reached the
 module, and the diagnosis table for a module that communicates perfectly but
-drives nothing.
+drives nothing. For a loadcell module on an S1, see
+[`examples/loadcell_module_s1/loadcell_module_s1.md`](examples/loadcell_module_s1/loadcell_module_s1.md)
+(compiled and checked against the module firmware source, not yet run on hardware).
 
 ## Hardware
 
@@ -49,7 +51,7 @@ Supported module types:
 - **Input modules** — 6-channel, 10-channel, and 4–20 mA variants.
 - **Output modules** — 6-channel and 10-channel high-side drivers.
 - **Bridge modules** — 2-channel half-bridge drivers. The two channels can be wired together as an H-bridge; that is a wiring arrangement, not a selectable mode.
-- **Load cell modules** — 4-channel strain gauge interface with configurable ADC gain, data rate, and mV/V sensitivity scaling.
+- **Load cell modules** — 4-channel strain gauge interface with configurable ADC gain, data rate, and mV/V sensitivity scaling. The driver is part of the S1 build (`make/s1.mk`) since December 2026.
 
 Module communication runs at **10 ms cycle minimum**; output modules trip a
 fail-safe watchdog if no frame arrives within **400 ms**.

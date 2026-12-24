@@ -376,6 +376,11 @@ void GO_communication_esp_enable_mqtt(bool enable);
 /**************************************************************************************
 ** \brief     Request the ESP to publish an MQTT message. topic must be
 **            null-terminated. payload may contain binary data.
+**            Safe to call from more than one task at the same time (since
+**            December 2026): the frame is put together in the TX queue under the
+**            TX lock. topic and payload must not change during the call. A topic
+**            is cut off at 64 characters; a frame that does not fit
+**            ESPIF_MAX_PAYLOAD_LEN (5 + topic length + len) is not sent.
 ** \param     topic   Null-terminated topic string.
 ** \param     payload Pointer to the payload data.
 ** \param     len     Length of the payload in bytes.

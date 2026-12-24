@@ -189,13 +189,35 @@ static uint8_t   s_rx_payload[ESPIF_MAX_PAYLOAD_LEN];
 **
 ** A frame is still lost when the queue is full — a caller that keeps offering frames
 ** faster than 115200 baud carries them. GO_communication_esp_tx_dropped() counts those.
+**
+** ─── MORE THAN ONE TASK ───────────────────────────────────────────────────────
+** The payload may be handed over in parts (SendFrameParts). The CRC is computed over
+** the parts and they are copied into the queue under the TX lock, so a frame is never
+** assembled in a buffer two callers share. That is what makes
+** GO_communication_esp_mqtt_publish() safe from several tasks at once: until
+** December 2026 it built its frame in one static buffer without a lock, and a task
+** that pre-empted another in the middle of a publish overwrote that buffer, so a
+** topic went out with the other task's payload (or a mixture) under a valid CRC.
+** The parts are read twice (CRC, then copy): the caller's data must not change
+** during the call.
 ** ────────────────────────────────────────────────────────────────────────────
 ==============================================================================================*/
 
-static void SendFrame(uint8_t msg_id, const uint8_t *payload, uint16_t len)
+typedef struct {
+    const uint8_t *data;
+    uint16_t       len;
+} TxPart_t;
+
+static void SendFrameParts(uint8_t msg_id, const TxPart_t *parts, uint8_t nparts)
 {
-    if (s_huart == NULL || len > ESPIF_MAX_PAYLOAD_LEN) { return; }
-    if (payload == NULL) { len = 0u; }
+    if (s_huart == NULL) { return; }
+
+    uint32_t total = 0u;
+    for (uint8_t i = 0u; i < nparts; i++) {
+        if (parts[i].data != NULL) { total += parts[i].len; }
+    }
+    if (total > ESPIF_MAX_PAYLOAD_LEN) { return; }
+    uint16_t len = (uint16_t)total;
 
     uint8_t hdr[5];
     hdr[0] = ESPIF_SOF0;
@@ -206,7 +228,9 @@ static void SendFrame(uint8_t msg_id, const uint8_t *payload, uint16_t len)
 
     /* CRC over MSG_ID + LEN_LO + LEN_HI + PAYLOAD, outside the lock */
     uint16_t crc = Crc16Update(0xFFFFu, hdr + 2u, 3u);
-    crc = Crc16Update(crc, payload, len);
+    for (uint8_t i = 0u; i < nparts; i++) {
+        if (parts[i].data != NULL) { crc = Crc16Update(crc, parts[i].data, parts[i].len); }
+    }
     uint8_t  crc_bytes[2] = { (uint8_t)(crc & 0xFFu), (uint8_t)(crc >> 8u) };
 
     uint16_t n = (uint16_t)(ESPIF_FRAME_OVERHEAD + len);
@@ -218,11 +242,19 @@ static void SendFrame(uint8_t msg_id, const uint8_t *payload, uint16_t len)
     } else {
         TxqPut(n_bytes, 2u);
         TxqPut(hdr, 5u);
-        TxqPut(payload, len);
+        for (uint8_t i = 0u; i < nparts; i++) {
+            if (parts[i].data != NULL) { TxqPut(parts[i].data, parts[i].len); }
+        }
         TxqPut(crc_bytes, 2u);
         if (!s_tx_busy) { TxStartNext(); }
     }
     TxUnlock(key);
+}
+
+static void SendFrame(uint8_t msg_id, const uint8_t *payload, uint16_t len)
+{
+    const TxPart_t part = { payload, len };
+    SendFrameParts(msg_id, &part, 1u);
 }
 
 /**************************************************************************************
@@ -741,6 +773,9 @@ void GO_communication_esp_enable_mqtt(bool enable)
 /**************************************************************************************
 ** \brief     Request the ESP to publish an MQTT message. topic must be
 **            null-terminated. payload may contain binary data.
+**            Safe to call from more than one task at the same time: the frame is
+**            put together in the TX queue under the TX lock, not in a shared
+**            buffer. topic and payload must not change during the call.
 ** \param     topic   Null-terminated topic string.
 ** \param     payload Pointer to the payload data.
 ** \param     len     Length of the payload in bytes.
@@ -754,25 +789,26 @@ void GO_communication_esp_mqtt_publish(const char *topic, const uint8_t *payload
     if (topic == NULL) { return; }
 
     /* Layout: qos(u8) + retain(u8) + topic_len(u8) + topic + payload_len(u16-LE) + payload */
+    /* A NULL payload publishes an empty message whatever `len` says (before, `len`
+     * bytes left over from an earlier publish went out). */
+    if (payload == NULL) { len = 0u; }
+
     uint8_t topic_len = (uint8_t)strnlen(topic, 64u);
-    uint16_t total    = 1u + 1u + 1u + topic_len + 2u + len;
+    uint32_t total    = 1u + 1u + 1u + (uint32_t)topic_len + 2u + (uint32_t)len;
     if (total > ESPIF_MAX_PAYLOAD_LEN) { return; }
 
-    static uint8_t buf[ESPIF_MAX_PAYLOAD_LEN];
-    size_t  off = 0u;
-    buf[off++] = qos;
-    buf[off++] = retain;
-    buf[off++] = topic_len;
-    memcpy(buf + off, topic, topic_len);
-    off += topic_len;
-    buf[off++] = (uint8_t)(len & 0xFFu);
-    buf[off++] = (uint8_t)(len >> 8u);
-    if (len > 0u && payload != NULL)
-    {
-        memcpy(buf + off, payload, len);
-    }
+    /* No shared buffer: the two small parts on this task's stack and the caller's
+     * own topic and payload go into the TX queue as one frame, under the TX lock. */
+    const uint8_t head[3]  = { qos, retain, topic_len };
+    const uint8_t plen[2]  = { (uint8_t)(len & 0xFFu), (uint8_t)(len >> 8u) };
+    const TxPart_t parts[] = {
+        { head,                  3u        },
+        { (const uint8_t *)topic, topic_len },
+        { plen,                  2u        },
+        { payload,               len       },
+    };
 
-    SendFrame(ESPIF_MSG_MQTT_PUBLISH, buf, total);
+    SendFrameParts(ESPIF_MSG_MQTT_PUBLISH, parts, 4u);
 }
 
 /**************************************************************************************
