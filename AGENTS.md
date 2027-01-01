@@ -249,6 +249,16 @@ examples/    Self-contained main()s, one per topic (Linux only at present)
     module. Not run on hardware on an S1.
     See `examples/loadcell_module_s1/loadcell_module_s1.md`.
 
+20. **Set the application version with `GO_controller_info_set_model_version()`, once at
+    start-up.** It is the one call for every controller. On the S1 the ESP reads the
+    version and shows it over Bluetooth. On a Linux controller the call also writes
+    `/usr/mem-sim/MODEL_MAJOR`, `MODEL_FEATURE` and `MODEL_FIX` (one number per file),
+    where go-bt and go-web-ui read the version of the running application.
+    `GO_board_get_hardware_version()` (rule 1) removes those files when an application
+    starts, so an application that sets no version shows none instead of the version of
+    the one before: do not write these files yourself. Each part is 0-255. See
+    `code/GO_controller_info.h`.
+
 ---
 
 ## Where to look

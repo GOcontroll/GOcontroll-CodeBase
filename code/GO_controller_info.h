@@ -70,12 +70,26 @@ typedef struct {
 } _modelVersion;
 
 /**************************************************************************************
-** \brief     Store the model software version (called from TLC-generated Start code).
+** \brief     Set the version of the application. Call it once at start-up (the Simulink
+**            Software Version block does so in its Start code).
+**            S1:     kept in memory; the ESP reads it and shows it over Bluetooth.
+**            Linux:  kept in memory and written to /usr/mem-sim/MODEL_MAJOR,
+**                    MODEL_FEATURE and MODEL_FIX (one number per file), where go-bt
+**                    and go-web-ui read the version of the running application.
 ** \param     major  Major version number.
 ** \param     minor  Minor version number.
 ** \param     patch  Patch version number.
 ***************************************************************************************/
 void GO_controller_info_set_model_version(uint8_t major, uint8_t minor, uint8_t patch);
+
+/**************************************************************************************
+** \brief     Linux: remove the version files a previous application left in
+**            /usr/mem-sim, so an application that sets no version shows none instead
+**            of the version of the one before. Does nothing once the running
+**            application has set its version, and nothing on the S1.
+**            GO_board_get_hardware_version() calls it; an application does not.
+***************************************************************************************/
+void GO_controller_info_reset_published_model_version(void);
 
 /**************************************************************************************
 ** \brief     Retrieve the model software version.

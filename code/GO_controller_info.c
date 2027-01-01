@@ -37,6 +37,14 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef GOCONTROLL_LINUX
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
 extern _hardwareConfig hardwareConfig;
 
 /****************************************************************************************
@@ -51,10 +59,64 @@ extern _hardwareConfig hardwareConfig;
 ***************************************************************************************/
 static _modelVersion model_version = {0, 0, 0};
 
+#ifdef GOCONTROLL_LINUX
+
+/* Where a Linux controller publishes the version of its application: one number per
+ * file. go-bt (RPC system.software) and go-web-ui read these three files. */
+#define MODEL_VERSION_DIR	"/usr/mem-sim"
+
+static const char *const model_version_files[3] = {
+	MODEL_VERSION_DIR "/MODEL_MAJOR",
+	MODEL_VERSION_DIR "/MODEL_FEATURE",
+	MODEL_VERSION_DIR "/MODEL_FIX",
+};
+
+/* Set once the running application has published its version. */
+static uint8_t model_version_published = 0u;
+
+static void model_version_publish(void) {
+	const uint8_t parts[3] = {model_version.major, model_version.minor, model_version.patch};
+	struct stat st;
+
+	/* GO_memory_emulation_initialize() makes this directory too, but need not have run yet. */
+	if (stat(MODEL_VERSION_DIR, &st) == -1) {
+		mkdir(MODEL_VERSION_DIR, 0555);
+	}
+	for (int i = 0; i < 3; i++) {
+		char text[4];
+		int  length = snprintf(text, sizeof(text), "%u", (unsigned)parts[i]);
+		int  fileId = open(model_version_files[i], O_WRONLY | O_CREAT | O_TRUNC, 0555);
+		if (fileId < 0) {
+			continue;
+		}
+		if (write(fileId, text, (size_t)length) != length) {
+			/* Nothing to fall back on: the version then reads as not set. */
+		}
+		close(fileId);
+	}
+	model_version_published = 1u;
+}
+
+#endif /* GOCONTROLL_LINUX */
+
 void GO_controller_info_set_model_version(uint8_t major, uint8_t minor, uint8_t patch) {
 	model_version.major = major;
 	model_version.minor = minor;
 	model_version.patch = patch;
+#ifdef GOCONTROLL_LINUX
+	model_version_publish();
+#endif
+}
+
+void GO_controller_info_reset_published_model_version(void) {
+#ifdef GOCONTROLL_LINUX
+	if (model_version_published) {
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		unlink(model_version_files[i]);
+	}
+#endif
 }
 
 int GO_controller_info_get_model_version(_modelVersion *ver) {

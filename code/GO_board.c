@@ -674,6 +674,7 @@ void GO_board_controller_info_get_data(GOcontrollControllerInfo_t *out) {
 
 #include "GO_xcp.h"
 #include "GO_communication_modules.h"
+#include "GO_controller_info.h"
 
 extern _hardwareConfig hardwareConfig;
 
@@ -1247,10 +1248,13 @@ float GO_board_controller_info_get_temperature(void) {
 ** \brief     Read hardware version from the controller and populate hardwareConfig.
 **            Reads the devicetree hardware string and sets module count, LED type,
 **            and ADC type. Falls back to Moduline L4 defaults on read failure.
+**            As the first call of an application it also removes the application
+**            version a previous application published (GO_controller_info.h).
 ** \return    none.
 ***************************************************************************************/
 void GO_board_get_hardware_version(void) {
 	int fileId = 0;
+	GO_controller_info_reset_published_model_version();
 	memset(&hardwareConfig, 0, sizeof(_hardwareConfig));
 	if ((fileId = open("/sys/firmware/devicetree/base/hardware",
 					   O_RDONLY | O_NONBLOCK)) <= 0) {
